@@ -1,201 +1,191 @@
-# dhj_poet_x — POET-X: Parameter-Efficient Orthogonal Training for Neural Networks
+# dhj_poet_x — POET-X：神经网络参数高效正交训练
 
-A PyTorch library implementing the POET-X algorithm: training large neural networks
-with **structured orthogonal weight reparameterization**.
+一个实现 POET-X 算法的 PyTorch 库：用**结构化正交权重重参数化**来训练大型神经网络。
 
-Instead of storing a dense n×n weight matrix W, POET-X stores only *fixed random W₀*
-and two learnable structured orthogonal transforms:
+与存储一个稠密的 n×n 权重矩阵 W 不同，POET-X 仅存储一个*固定的随机 W₀* 和两个可学习的结构化正交变换：
 
 ```
 W = R · W₀ · P
-    R = Ψ_Rᵀ · G_R · Ψ_R     (permuted block-diagonal orthogonal)
-    P = Ψ_Pᵀ · G_P · Ψ_P     (permuted block-diagonal orthogonal)
-    W₀ = fixed random matrix
+    R = Ψ_Rᵀ · G_R · Ψ_R     （置换块对角正交）
+    P = Ψ_Pᵀ · G_P · Ψ_P     （置换块对角正交）
+    W₀ = 固定的随机矩阵
 ```
 
-The forward pass uses the **input-centric form** which requires zero dense n×n matmuls:
+前向传播采用**以输入为中心的形式**，无需任何稠密的 n×n 矩阵乘法：
 
 ```
-z = Pᵀ · W₀ᵀ · Rᵀ · x     (computed via indexing + einsum only)
+z = Pᵀ · W₀ᵀ · Rᵀ · x     （仅通过索引 + einsum 计算）
 ```
 
-## Architecture
+## 架构
 
 ```
 x  →  Ψ_R  →  G_Rᵀ  →  Ψ_Rᵀ  →  ·W₀ᵀ  →  Ψ_P  →  G_Pᵀ  →  Ψ_Pᵀ  →  z
-     perm    block    perm       matmul    perm    block    perm
-              diag                           diag
+     置换    块对角    置换      矩阵乘法    置换    块对角    置换
 ```
 
-## Installation
+## 安装
 
-Copy the `dhj_poet_x/` directory into your project. Requires PyTorch ≥ 1.11.
+将 `dhj_poet_x/` 目录复制到你的项目中即可。依赖 PyTorch ≥ 1.11。
 
-## Quick Start
+## 快速开始
 
 ```python
 from dhj_poet_x import PoetLinear
 
-# Replace nn.Linear(n, n) with PoetLinear (square weight matrices only)
+# 用 PoetLinear 替换 nn.Linear(n, n)（仅限方阵权重）
 model = PoetLinear(
-    in_features=1024,   # must equal out_features
+    in_features=1024,   # 必须等于 out_features
     out_features=1024,
     num_blocks=16,      # k
     block_size=64,      # b   (n = k × b = 1024)
-    bias=True,          # same semantics as nn.Linear
-    seed=42,            # reproducible initialization
+    bias=True,          # 语义与 nn.Linear 一致
+    seed=42,            # 可复现的初始化
     checkpoint="mem",   # None | "fast" | "mem"
 )
 
-# Use exactly like nn.Linear
+# 使用方式与 nn.Linear 完全一致
 x = torch.randn(32, 1024)        # (batch, n)
 y = model(x)                      # (batch, n)
 ```
 
-## POET-XQ: W₀ Quantization
+## POET-XQ：W₀ 量化
 
-Quantize the fixed W₀ buffer to INT8 for ~75% memory savings (requires
-`checkpoint="mem"`):
+将固定的 W₀ 缓冲区量化为 INT8，节省约 75% 内存（需要 `checkpoint="mem"`）：
 
 ```python
-model.quantize_w0()               # replace FP32 W0 with INT8 + scale
+model.quantize_w0()               # 将 FP32 的 W₀ 替换为 INT8 + scale
 
-# Everything still works — dequantization happens on-the-fly
+# 一切照常工作——反量化在运行中即时完成
 y = model(x)
 
-# state_dict now contains W0_q (int8) + W0_scale (scalar)
+# state_dict 现在包含 W0_q（int8）+ W0_scale（标量）
 torch.save(model.state_dict(), "quantized_poet.pt")
 ```
 
-Only W₀ is quantized — CNP params need precise gradients and activations are
-handled by checkpointing. Quantization only saves memory with the `"mem"`
-checkpoint variant (see [Checkpointing](#checkpointing) below).
+仅 W₀ 被量化——CNP 参数需要精确的梯度，而激活值由检查点机制处理。量化仅在 `"mem"` 检查点变体下才能节省内存（参见下方[检查点](#检查点)）。
 
 ---
 
-## API Reference
+## API 参考
 
 ### PoetLinear
 
-`nn.Linear` replacement for square weight matrices.
+用于方阵权重的 `nn.Linear` 替代品。
 
 ```python
 PoetLinear(in_features, out_features, num_blocks, block_size,
            bias=True, seed=None, checkpoint=None)
 ```
 
-| Parameter | Description |
+| 参数 | 描述 |
 |-----------|-------------|
-| `in_features` | Input dimension, must equal `num_blocks * block_size` |
-| `out_features` | Output dimension, must equal `in_features` |
-| `num_blocks` | Number of diagonal blocks in G_R and G_P |
-| `block_size` | Size of each block |
-| `bias` | Add bias term (same as `nn.Linear`) |
-| `seed` | Master seed for deterministic initialization (derives 5 sub-seeds) |
-| `checkpoint` | `None`, `"fast"`, or `"mem"` |
+| `in_features` | 输入维度，必须等于 `num_blocks * block_size` |
+| `out_features` | 输出维度，必须等于 `in_features` |
+| `num_blocks` | G_R 和 G_P 中对角块的数量 |
+| `block_size` | 每个块的大小 |
+| `bias` | 添加偏置项（与 `nn.Linear` 相同） |
+| `seed` | 确定性初始化的主种子（派生 5 个子种子） |
+| `checkpoint` | `None`、`"fast"` 或 `"mem"` |
 
-**Methods:**
+**方法：**
 
-| Method | Description |
+| 方法 | 描述 |
 |--------|-------------|
-| `forward(x)` | `y = Pᵀ·W₀ᵀ·Rᵀ·x + bias`, `x: (..., n) → (..., n)` |
-| `merge_weights()` | Return dense `W = R·W₀·P` of shape `(n, n)` |
-| `quantize_w0()` | Quantize W₀ to INT8 |
-| `resample_R(seed)` | Re-randomize R-side permutation and blocks |
-| `resample_P(seed)` | Re-randomize P-side permutation and blocks |
+| `forward(x)` | `y = Pᵀ·W₀ᵀ·Rᵀ·x + bias`，`x: (..., n) → (..., n)` |
+| `merge_weights()` | 返回形状为 `(n, n)` 的稠密矩阵 `W = R·W₀·P` |
+| `quantize_w0()` | 将 W₀ 量化为 INT8 |
+| `resample_R(seed)` | 重新随机化 R 侧的置换和块 |
+| `resample_P(seed)` | 重新随机化 P 侧的置换和块 |
 
-**Properties:** `is_quantized`
+**属性：** `is_quantized`
 
 ### PoetLayer
 
-Core POET-X layer (used internally by `PoetLinear`).
+核心 POET-X 层（由 `PoetLinear` 内部使用）。
 
 ```python
 PoetLayer(num_blocks, block_size, seed=None)
 ```
 
-Same API as `PoetLinear` minus bias and checkpoint dispatch:
-`forward(x)`, `merge_weights()`, `quantize_w0()`, `get_w0()`,
-`resample_R(seed)`, `resample_P(seed)`, `is_quantized`.
+API 与 `PoetLinear` 相同，但没有 bias 和 checkpoint 分发：
+`forward(x)`、`merge_weights()`、`quantize_w0()`、`get_w0()`、
+`resample_R(seed)`、`resample_P(seed)`、`is_quantized`。
 
-### Checkpointing
+### 检查点
 
-Gradient checkpointing trades compute for memory:
+梯度检查点以计算换内存：
 
 ```python
 from dhj_poet_x import poet_x_forward_fast, poet_x_forward_mem
 ```
 
-| Variant | What's checkpointed | Saved activations | Recompute cost |
+| 变体 | 检查点内容 | 保存的激活值 | 重计算代价 |
 |---------|--------------------|--------------------|----------------|
-| `"fast"` | R/P transforms | Two `(..., n)` tensors | ~2 CNP recomputations |
-| `"mem"` | Full `layer.forward` | Only input `x` | ~1 full forward |
+| `"fast"` | R/P 变换 | 两个 `(..., n)` 张量 | ~2 次 CNP 重计算 |
+| `"mem"` | 完整的 `layer.forward` | 仅输入 `x` | ~1 次完整前向传播 |
 
-Use `"fast"` for moderate memory savings with minimal overhead, or `"mem"` for
-maximum memory savings. **W₀ quantization only saves memory with `"mem"`** —
-the fast variant's matmul sits outside the checkpoint region, so autograd saves
-the dequantized FP32 tensor.
+使用 `"fast"` 以最小的开销获得适度的内存节省，或使用 `"mem"` 获得最大的内存节省。**W₀ 量化仅在 `"mem"` 下才能节省内存**——fast 变体的矩阵乘法位于检查点区域之外，因此 autograd 会保存反量化后的 FP32 张量。
 
-### Quantization (quant.py)
+### 量化（quant.py）
 
 ```python
 from dhj_poet_x import quantize_symmetric, dequantize
 ```
 
-- `quantize_symmetric(w)` — symmetric per-tensor INT8 quantization.
-  Returns `(w_q: int8, scale: float32 scalar)`.
-- `dequantize(w_q, scale)` — `w ≈ w_q.float() * scale`.
+- `quantize_symmetric(w)`——对称逐张量 INT8 量化。返回 `(w_q: int8, scale: float32 标量)`。
+- `dequantize(w_q, scale)`——`w ≈ w_q.float() * scale`。
 
-INT8 only (aligned with POET-XQ). `qmax = 127`, `scale = max(|w|) / 127`.
+仅支持 INT8（与 POET-XQ 对齐）。`qmax = 127`，`scale = max(|w|) / 127`。
 
-### Building Blocks (for composition)
+### 构建块（用于组合）
 
-**BlockDiagOrthogonal** — batched block-diagonal orthogonal matrix:
+**BlockDiagOrthogonal**——批处理块对角正交矩阵：
 
 ```python
 BlockDiagOrthogonal(num_blocks, block_size, seed=None)
-# forward() → (k, b, b) batched blocks
+# forward() → (k, b, b) 批处理块
 # apply_to_vector(x) → G @ x   (..., n) → (..., n)
 # apply_transpose_to_vector(x) → Gᵀ @ x   (..., n) → (..., n)
-# to_dense() → full n×n block-diagonal (testing only)
+# to_dense() → 完整的 n×n 块对角矩阵（仅用于测试）
 ```
 
-**CNP** — Cayley-Neumann Parameterization (single block):
+**CNP**——Cayley-Neumann 参数化（单个块）：
 
 ```python
 CNP(block_size)
-# forward() → b×b orthogonal G (4th-order Neumann series)
-# forward_exact() → exact Cayley solve (validation only)
+# forward() → b×b 正交矩阵 G（4 阶 Neumann 级数）
+# forward_exact() → 精确 Cayley 求解（仅用于验证）
 
-cnp_forward(Q)      # functional form, batched
-cnp_exact(Q)        # functional form, exact
+cnp_forward(Q)      # 函数形式，支持批处理
+cnp_exact(Q)        # 函数形式，精确解
 ```
 
-**Permutation** — random permutation via index vectors:
+**Permutation**——通过索引向量实现的随机置换：
 
 ```python
 Permutation(size, seed=None)
-# forward(x) → Ψ @ x        (gather by perm)
-# inverse(x) → Ψᵀ @ x       (gather by inv_perm)
-# conjugate(W) → Ψ·W·Ψᵀ     (2D only)
-# conjugate_inverse(W) → Ψᵀ·W·Ψ  (2D only)
-# resample(seed)            (re-randomize)
-# compose(other) → Permutation  (merging optimization)
+# forward(x) → Ψ @ x        （按 perm 索引 gather）
+# inverse(x) → Ψᵀ @ x       （按 inv_perm 索引 gather）
+# conjugate(W) → Ψ·W·Ψᵀ     （仅 2D）
+# conjugate_inverse(W) → Ψᵀ·W·Ψ  （仅 2D）
+# resample(seed)            （重新随机化）
+# compose(other) → Permutation  （合并优化）
 ```
 
-**SkewSymmetricMatrix** — upper-triangular params → skew-symmetric Q:
+**SkewSymmetricMatrix**——上三角参数 → 反对称矩阵 Q：
 
 ```python
 SkewSymmetricMatrix(block_size)
-# forward() → b×b skew-symmetric Q
-# params → nn.Parameter (raw upper-tri entries)
+# forward() → b×b 反对称矩阵 Q
+# params → nn.Parameter（原始上三角元素）
 ```
 
 ---
 
-## Training Workflow
+## 训练流程
 
-POET-X uses a double-loop structure:
+POET-X 采用双层循环结构：
 
 ```python
 import torch
@@ -204,67 +194,60 @@ from dhj_poet_x import PoetLinear
 layer = PoetLinear(1024, 1024, num_blocks=16, block_size=64, seed=42)
 optimizer = torch.optim.Adam(layer.parameters(), lr=1e-3)
 
-num_outer = 10      # outer loop iterations
-num_inner = 100     # inner training steps per outer iteration
+num_outer = 10      # 外层循环迭代次数
+num_inner = 100     # 每次外层迭代的内层训练步数
 
 for outer_step in range(num_outer):
-    # Inner loop: train the learnable CNP params (Ψ and G are frozen)
+    # 内层循环：训练可学习的 CNP 参数（Ψ 和 G 冻结）
     for step in range(num_inner):
         x_batch = torch.randn(32, 1024)
-        z = layer(x_batch)              # matrix-free forward
+        z = layer(x_batch)              # 无矩阵前向传播
         loss = criterion(z, target)
         loss.backward()
         optimizer.step()
         optimizer.zero_grad()
 
-    # Outer loop: evaluate merged weights, then re-randomize
-    W = layer.merge_weights()           # dense R·W₀·P
-    # ... evaluate W, prune, or save checkpoint ...
+    # 外层循环：评估合并后的权重，然后重新随机化
+    W = layer.merge_weights()           # 稠密的 R·W₀·P
+    # ... 评估 W、剪枝或保存检查点 ...
 
     layer.resample_R(seed=100 + outer_step)
     layer.resample_P(seed=200 + outer_step)
 ```
 
-**Why the outer loop?**  POET-X doesn't train W directly — it trains the
-structured transforms R and P that parameterize W. After training, the
-trained W = R·W₀·P is extracted via `merge_weights()`, R and P are
-re-randomized, and training restarts. Over many outer iterations, this
-outperforms training a dense W directly.
+**为什么需要外层循环？** POET-X 不直接训练 W——它训练的是参数化 W 的结构化变换 R 和 P。训练完毕后，通过 `merge_weights()` 提取已训练的 W = R·W₀·P，重新随机化 R 和 P，然后重新开始训练。经过多次外层迭代后，其性能优于直接训练稠密矩阵 W。
 
-## Invariant
+## 不变量
 
-For any `PoetLayer` or `PoetLinear`:
+对于任何 `PoetLayer` 或 `PoetLinear`：
 
 ```python
-forward(x) == x @ merge_weights()   # no transpose
+forward(x) == x @ merge_weights()   # 注意不需要转置
 ```
 
-This holds for both unquantized and quantized layers (same-layer comparison).
+这对未量化和量化后的层都成立（同一层的比较）。
 
-### Tolerance by block size
+### 不同块大小的容差
 
-CNP truncation error `‖Q⁴‖_F` grows with block size `b`. The forward vs
-merge_weights check uses:
+CNP 截断误差 `‖Q⁴‖_F` 随块大小 `b` 增长。前向传播与 merge_weights 的校验使用：
 
-| b | atol | Note |
+| b | atol | 备注 |
 |---|------|------|
-| 8 | 1e-5 | Tight |
-| 64 | 1e-2 | `‖Q⁴‖` accumulates through 3 transforms |
-| 256 | 5e-2 | Large scale, finite precision dominates |
+| 8 | 1e-5 | 严格 |
+| 64 | 1e-2 | `‖Q⁴‖` 经过 3 次变换累积 |
+| 256 | 5e-2 | 大规模下有限精度占主导 |
 
-W₀ quantization adds per-element error `≤ scale/2` (half a quantization step).
-After orthogonal transforms, `‖R·ΔW0·P‖_F = ‖ΔW0‖_F` (Frobenius norm preserved),
-so `merge_weights()` tolerance is `atol ≈ 5e-3`.
+W₀ 量化会引入逐元素误差 `≤ scale/2`（半个量化步长）。经过正交变换后，`‖R·ΔW0·P‖_F = ‖ΔW0‖_F`（Frobenius 范数得以保持），因此 `merge_weights()` 的容差约为 `atol ≈ 5e-3`。
 
 ---
 
-## Tests
+## 测试
 
 ```bash
-# All tests
+# 运行所有测试
 python -m pytest dhj_poet_x/tests/ -v
 
-# Individual modules
+# 运行单个模块
 python -m pytest dhj_poet_x/tests/test_skew_symmetric.py -v
 python -m pytest dhj_poet_x/tests/test_cnp.py -v
 python -m pytest dhj_poet_x/tests/test_permutation.py -v
@@ -277,19 +260,19 @@ python -m pytest dhj_poet_x/tests/test_quant.py -v
 
 ---
 
-## Project Structure
+## 项目结构
 
 ```
 dhj_poet_x/
-├── __init__.py           # Public API exports
-├── skew_symmetric.py     # SkewSymmetricMatrix (single-block Q)
-├── cnp.py                # Cayley-Neumann: Q → orthogonal G
-├── permutation.py        # Permutation Ψ (index-based)
-├── block_diag.py         # BlockDiagOrthogonal (batched k blocks)
-├── poet_layer.py         # PoetLayer (R·W₀·P composition)
-├── checkpoint.py         # Gradient checkpointing (fast + mem variants)
-├── poet_linear.py        # PoetLinear (nn.Linear replacement)
-├── quant.py              # INT8 quantization (quantize_symmetric, dequantize)
+├── __init__.py           # 公共 API 导出
+├── skew_symmetric.py     # SkewSymmetricMatrix（单个块的 Q）
+├── cnp.py                # Cayley-Neumann：Q → 正交矩阵 G
+├── permutation.py        # Permutation Ψ（基于索引）
+├── block_diag.py         # BlockDiagOrthogonal（批处理 k 个块）
+├── poet_layer.py         # PoetLayer（R·W₀·P 组合）
+├── checkpoint.py         # 梯度检查点（fast + mem 变体）
+├── poet_linear.py        # PoetLinear（nn.Linear 替代品）
+├── quant.py              # INT8 量化（quantize_symmetric、dequantize）
 └── tests/
     ├── test_skew_symmetric.py
     ├── test_cnp.py
